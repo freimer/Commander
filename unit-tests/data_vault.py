@@ -81,7 +81,7 @@ def get_connected_params():
 
 def get_synced_params():
     p = get_connected_params()
-    with mock.patch('keepercommander.api.communicate') as mock_comm:
+    with mock.patch('keepercommander.api._sync_down_rest') as mock_comm:
         mock_comm.return_value = get_sync_down_response()
         api.sync_down(p)
 

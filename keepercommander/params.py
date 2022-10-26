@@ -10,7 +10,7 @@
 
 import warnings
 from datetime import datetime
-from typing import Dict, NamedTuple
+from typing import Dict, NamedTuple, Optional
 from urllib.parse import urlparse, urlunparse
 
 from urllib3.exceptions import InsecureRequestWarning
@@ -119,6 +119,7 @@ class KeeperParams:
         self.ecc_key = None
         self.enterprise_ec_key = None
         self.revision = 0
+        self.sync_down_token = None    # type: Optional[bytes]
         self.record_cache = {}
         self.meta_data_cache = {}
         self.shared_folder_cache = {}
@@ -177,6 +178,7 @@ class KeeperParams:
         self.ecc_key = None
         self.enterprise_ec_key = None
         self.revision = 0
+        self.sync_down_token = None
         self.record_cache.clear()
         self.meta_data_cache.clear()
         self.shared_folder_cache.clear()

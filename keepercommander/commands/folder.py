@@ -236,9 +236,11 @@ class FolderListCommand(Command, RecordMixin):
                 if cols == 0:
                     cols = 1
 
-                if cols > 2:
-                    if ((max_name * cols) + (cols - 1) * 2) > width:
+                while ((max_name * cols) + (cols - 1) * 2) > width:
+                    if cols > 2:
                         cols = cols - 1
+                    else:
+                        break
 
                 tbl = FolderListCommand.chunk_list([x.ljust(max_name) if cols > 1 else x for x in names], cols)
 

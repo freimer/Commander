@@ -33,7 +33,7 @@ from .display import bcolors
 from .enterprise import query_enterprise as qe
 from .error import CryptoError, KeeperApiError
 from .params import KeeperParams, PublicKeys, LAST_RECORD_UID
-from .proto import client_pb2, APIRequest_pb2, record_pb2 as records, enterprise_pb2
+from .proto import client_pb2, APIRequest_pb2, record_pb2, enterprise_pb2, SyncDown_pb2, breachwatch_pb2
 from .record import Record
 from .recordv3 import RecordV3
 from .shared_folder import SharedFolder
@@ -223,33 +223,420 @@ def merge_lists_on_value(list1, list2, field_name):
     return [x for x in d.values()]
 
 
-FOLDER_SCOPE = ['shared_folder', 'sfheaders', 'sfrecords', 'sfusers', 'teams']
-RECORD_SCOPE = ['folders', 'record', 'typed_record', 'app_record', 'sharing_changes']
-NON_SHARED_DATA_SCOPE = ['non_shared_data']
-EXPLICIT = ['explicit']
+def _sync_down_rest(params):    # type: (KeeperParams) -> dict
+
+    token = params.sync_down_token
+
+    if not token:
+        logging.info('Syncing...')
+
+    request = SyncDown_pb2.SyncDownRequest()
+    sync_down_json = {
+        'command': 'sync_down',
+    }
+    if not token:
+        sync_down_json['full_sync'] = True
+
+    revision = params.revision
+    shared_folders = {}
+    done = False
+    while not done:
+        if token:
+            request.continuationToken = token
+        response = communicate_rest(params, request, 'vault/sync_down', rs_type=SyncDown_pb2.SyncDownResponse)
+        done = not response.hasMore
+        token = response.continuationToken
+        if response.cacheStatus == SyncDown_pb2.CLEAR:
+            sync_down_json['full_sync'] = True
+
+        if len(response.removedRecords) > 0:
+            if 'removed_records' not in sync_down_json:
+                sync_down_json['removed_records'] = []
+            sync_down_json['removed_records'].extend((utils.base64_url_encode(x) for x in response.removedRecords))
+
+        if len(response.removedTeams) > 0:
+            if 'removed_teams' not in sync_down_json:
+                sync_down_json['removed_teams'] = []
+            sync_down_json['removed_teams'].extend((utils.base64_url_encode(x) for x in response.removedTeams))
+
+        if len(response.removedSharedFolders) > 0:
+            if 'removed_shared_folders' not in sync_down_json:
+                sync_down_json['removed_shared_folders'] = []
+            sync_down_json['removed_shared_folders'].extend((utils.base64_url_encode(x) for x in response.removedSharedFolders))
+
+        if len(response.removedRecordLinks) > 0:
+            if 'removed_links' not in sync_down_json:
+                sync_down_json['removed_links'] = []
+            sync_down_json['removed_links'].extend(({
+                'record_uid': utils.base64_url_encode(x.childRecordUid),
+                'owner_uid': utils.base64_url_encode(x.parentRecordUid),
+            } for x in response.removedRecordLinks))
+
+        if len(response.removedUserFolders) > 0:
+            if 'user_folders_removed' not in sync_down_json:
+                sync_down_json['user_folders_removed'] = []
+            sync_down_json['user_folders_removed'].extend((
+                ({'folder_uid': utils.base64_url_encode(x)} for x in response.removedUserFolders)))
+
+        if len(response.removedSharedFolderFolders) > 0:
+            if 'shared_folder_folder_removed' not in sync_down_json:
+                sync_down_json['shared_folder_folder_removed'] = []
+
+            def convert_shared_folder_folder_removed(sffr):
+                o = {}
+                if sffr.sharedFolderUid:
+                    o['shared_folder_uid'] = utils.base64_url_encode(sffr.sharedFolderUid)
+                if sffr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(sffr.folderUid)
+                if sffr.parentUid:
+                    o['parent_uid'] = utils.base64_url_encode(sffr.parentUid)
+                return o
+
+            sync_down_json['shared_folder_folder_removed'].extend(
+                (convert_shared_folder_folder_removed(x) for x in response.removedSharedFolderFolders))
+
+        if len(response.removedUserFolderSharedFolders) > 0:
+            if 'user_folder_shared_folders_removed' not in sync_down_json:
+                sync_down_json['user_folder_shared_folders_removed'] = []
+
+            def convert_user_folder_shared_folder_removed(ufsfr):
+                o = {}
+                if ufsfr.sharedFolderUid:
+                    o['shared_folder_uid'] = utils.base64_url_encode(ufsfr.sharedFolderUid)
+                if ufsfr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(ufsfr.folderUid)
+                return o
+
+            sync_down_json['user_folder_shared_folders_removed'].extend(
+                (convert_user_folder_shared_folder_removed(x) for x in response.removedUserFolderSharedFolders))
+
+        if len(response.removedUserFolderRecords) > 0:
+            if 'user_folders_removed_records' not in sync_down_json:
+                sync_down_json['user_folders_removed_records'] = []
+
+            def convert_user_folder_record_removed(ufrr):
+                o = {}
+                if ufrr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(ufrr.folderUid)
+                o['record_uid'] = utils.base64_url_encode(ufrr.recordUid)
+                return o
+
+            sync_down_json['user_folders_removed_records'].extend(
+                (convert_user_folder_record_removed(x) for x in response.removedUserFolderRecords))
+
+        if len(response.removedSharedFolderFolderRecords) > 0:
+            if 'shared_folder_folder_records_removed' not in sync_down_json:
+                sync_down_json['shared_folder_folder_records_removed'] = []
+
+            def convert_shared_folder_record_removed(sfrr):
+                o = {}
+                if sfrr.sharedFolderUid:
+                    o['shared_folder_uid'] = utils.base64_url_encode(sfrr.sharedFolderUid)
+                if sfrr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(sfrr.folderUid)
+                o['record_uid'] = utils.base64_url_encode(sfrr.recordUid)
+                return o
+
+            sync_down_json['shared_folder_folder_records_removed'].extend(
+                (convert_shared_folder_record_removed(x) for x in response.removedSharedFolderFolderRecords))
+
+        if len(response.recordMetaData) > 0:
+            if 'record_meta_data' not in sync_down_json:
+                sync_down_json['record_meta_data'] = []
+
+            def convert_record_meta_data(rmd):
+                o = {}
+                o['record_uid'] = utils.base64_url_encode(rmd.recordUid)
+                o['owner'] = rmd.owner
+                o['can_edit'] = rmd.canEdit
+                o['can_share'] = rmd.canShare
+                o['record_key'] = utils.base64_url_encode(rmd.recordKey)
+                o['record_key_type'] = rmd.recordKeyType
+                return o
+
+            sync_down_json['record_meta_data'].extend(
+                (convert_record_meta_data(x) for x in response.recordMetaData))
+
+        if len(response.records) > 0:
+            def convert_record(r):
+                o = {
+                    'record_uid': utils.base64_url_encode(r.recordUid),
+                    'revision': r.revision,
+                    'version': r.version,
+                    'shared': r.shared,
+                    'client_modified_time': r.clientModifiedTime,
+                    'data': utils.base64_url_encode(r.data),
+                    'extra': utils.base64_url_encode(r.extra),
+                    'file_size': r.fileSize,
+                    'thumbnail_size': r.thumbnailSize,
+                }
+                if r.udata:
+                    o['udata'] = json.loads(r.udata)
+                return o
+            if 'records' not in sync_down_json:
+                sync_down_json['records'] = []
+
+            r = max((x.revision for x in response.records))
+            if r > revision:
+                revision = r
+            sync_down_json['records'].extend((convert_record(x) for x in response.records))
+
+        if len(response.teams) > 0:
+            if 'teams' not in sync_down_json:
+                sync_down_json['teams'] = []
+
+            def convert_team(t):
+                o = {}
+                o['team_uid'] = utils.base64_url_encode(t.teamUid)
+                o['name'] = t.name
+                o['team_key'] = utils.base64_url_encode(t.teamKey)
+                o['team_key_type'] = t.teamKeyType
+                o['team_private_key'] = utils.base64_url_encode(t.teamPrivateKey)
+                o['restrict_edit'] = t.restrictEdit
+                o['restrict_share'] = t.restrictShare
+                o['restrict_view'] = t.restrictView
+                if t.removedSharedFolders:
+                    o['removed_shared_folders'] = [utils.base64_url_encode(x) for x in t.removedSharedFolders]
+                if t.sharedFolderKeys:
+                    o['shared_folder_keys'] = [{
+                        'shared_folder_uid': utils.base64_url_encode(x.sharedFolderUid),
+                        'shared_folder_key': utils.base64_url_encode(x.sharedFolderKey),
+                        'key_type': x.keyType,
+                    } for x in t.sharedFolderKeys]
+                return o
+
+            sync_down_json['teams'].extend(
+                (convert_team(x) for x in response.teams))
+
+        # TODO shared folder components
+        if len(response.sharedFolders) > 0:
+            for sf in response.sharedFolders:
+                shared_folder_uid = utils.base64_url_encode(sf.sharedFolderUid)
+                o = {
+                    'shared_folder_uid': shared_folder_uid,
+                    'revision': sf.revision,
+                    'name': '',
+                    'data': utils.base64_url_encode(sf.data),
+                    'default_manage_records': sf.defaultManageRecords,
+                    'default_manage_users': sf.defaultManageUsers,
+                    'default_can_edit': sf.defaultCanEdit,
+                    'default_can_share': sf.defaultCanReshare,
+                    'full_sync': SyncDown_pb2.CLEAR
+                }
+                if sf.sharedFolderKey:
+                    o['shared_folder_key'] = utils.base64_url_encode(sf.sharedFolderKey)
+                    o['key_type'] = sf.keyType
+                shared_folders[shared_folder_uid] = o
+            r = max((x.revision for x in response.sharedFolders))
+            if r > revision:
+                revision = r
+
+        if len(response.sharedFolderRecords) > 0:
+            def to_shared_folder_record(shfore):
+                return {
+                    'record_uid': utils.base64_url_encode(shfore.recordUid),
+                    'record_key': utils.base64_url_encode(shfore.recordKey),
+                    'can_share': shfore.canShare,
+                    'can_edit': shfore.canEdit,
+                }
+
+            for sfr in response.sharedFolderRecords:
+                shared_folder_uid = utils.base64_url_encode(sfr.sharedFolderUid)
+                if shared_folder_uid in shared_folders:
+                    sf = shared_folders[shared_folder_uid]
+                    if 'records' not in sf:
+                        sf['records'] = []
+                    sf['records'].append(to_shared_folder_record(sfr))
+
+        if len(response.sharedFolderUsers) > 0:
+            def to_shared_folder_user(shfous):
+                return {
+                    'username': shfous.username,
+                    'manage_records': shfous.manageRecords,
+                    'manage_users': shfous.manageUsers,
+                }
+
+            for sfu in response.sharedFolderUsers:
+                shared_folder_uid = utils.base64_url_encode(sfu.sharedFolderUid)
+                if shared_folder_uid in shared_folders:
+                    sf = shared_folders[shared_folder_uid]
+                    if 'users' not in sf:
+                        sf['users'] = []
+                    sf['users'].append(to_shared_folder_user(sfu))
+
+        if len(response.sharedFolderTeams) > 0:
+            def to_shared_folder_team(shfote):
+                return {
+                    'team_uid': utils.base64_url_encode(shfote.teamUid),
+                    'name': shfote.name if hasattr(shfote, 'name') else '',
+                    'manage_records': shfote.manageRecords,
+                    'manage_users': shfote.manageUsers,
+                }
+
+            for sft in response.sharedFolderTeams:
+                shared_folder_uid = utils.base64_url_encode(sft.sharedFolderUid)
+                if shared_folder_uid in shared_folders:
+                    sf = shared_folders[shared_folder_uid]
+                    if 'teams' not in sf:
+                        sf['teams'] = []
+                    sf['teams'].append(to_shared_folder_team(sft))
+
+        if len(response.removedSharedFolderRecords) > 0:
+            for rsfr in response.removedSharedFolderRecords:
+                shared_folder_uid = utils.base64_url_encode(rsfr.sharedFolderUid)
+                if shared_folder_uid not in shared_folders:
+                    shared_folders[shared_folder_uid] = {
+                        'shared_folder_uid': shared_folder_uid,
+                        'full_sync': False
+                    }
+                sf = shared_folders[shared_folder_uid]
+                if 'records_removed' not in sf:
+                    sf['records_removed'] = []
+                sf['records_removed'].append(utils.base64_url_encode(rsfr.recordUid))
+
+        if len(response.removedSharedFolderUsers) > 0:
+            for rsfu in response.removedSharedFolderUsers:
+                shared_folder_uid = utils.base64_url_encode(rsfu.sharedFolderUid)
+                if shared_folder_uid not in shared_folders:
+                    shared_folders[shared_folder_uid] = {
+                        'shared_folder_uid': shared_folder_uid,
+                        'full_sync': False
+                    }
+                sf = shared_folders[shared_folder_uid]
+                if 'users_removed' not in sf:
+                    sf['users_removed'] = []
+                sf['users_removed'].append(rsfu.username)
+
+        if len(response.removedSharedFolderTeams) > 0:
+            for rsft in response.removedSharedFolderTeams:
+                shared_folder_uid = utils.base64_url_encode(rsft.sharedFolderUid)
+                if shared_folder_uid not in shared_folders:
+                    shared_folders[shared_folder_uid] = {
+                        'shared_folder_uid': shared_folder_uid,
+                        'full_sync': False
+                    }
+                sf = shared_folders[shared_folder_uid]
+                if 'records_removed' not in sf:
+                    sf['records_removed'] = []
+                sf['records_removed'].append(utils.base64_url_encode(rsft.teamUid))
+
+        if len(response.userFolders) > 0:
+            def convert_user_folder(uf):
+                o = {
+                    'folder_uid': utils.base64_url_encode(uf.folderUid),
+                    'user_folder_key': utils.base64_url_encode(uf.userFolderKey),
+                    'key_type': uf.keyType,
+                    'revision': uf.revision,
+                    'type': 'user_folder',
+                    'data': utils.base64_url_encode(uf.data),
+                }
+                if uf.parentUid:
+                    o['parent_uid'] = utils.base64_url_encode(uf.parentUid)
+                return o
+            if 'user_folders' not in sync_down_json:
+                sync_down_json['user_folders'] = []
+            sync_down_json['user_folders'].extend((convert_user_folder(x) for x in response.userFolders))
+
+        if len(response.userFolderRecords) > 0:
+            def convert_user_folder_record(ufr):
+                o = {
+                    'record_uid': utils.base64_url_encode(ufr.recordUid),
+                    'revision': ufr.revision,
+                }
+                if ufr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(ufr.folderUid)
+                return o
+            if 'user_folder_records' not in sync_down_json:
+                sync_down_json['user_folder_records'] = []
+            sync_down_json['user_folder_records'].extend((convert_user_folder_record(x) for x in response.userFolderRecords))
+
+        if len(response.userFolderSharedFolders) > 0:
+            def convert_user_folder_shared_folder(ufsf):
+                o = {
+                    'shared_folder_uid': utils.base64_url_encode(ufsf.sharedFolderUid),
+                    'revision': ufsf.revision,
+                }
+                if ufsf.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(ufsf.folderUid)
+                return o
+            if 'user_folder_shared_folders' not in sync_down_json:
+                sync_down_json['user_folder_shared_folders'] = []
+            sync_down_json['user_folder_shared_folders'].extend(
+                (convert_user_folder_shared_folder(x) for x in response.userFolderSharedFolders))
+
+        if len(response.sharedFolderFolders) > 0:
+            def convert_shared_folder_folder(sff):
+                o = {
+                    'shared_folder_uid': utils.base64_url_encode(sff.sharedFolderUid),
+                    'folder_uid': utils.base64_url_encode(sff.folderUid),
+                    'revision': sff.revision,
+                    'shared_folder_folder_key': utils.base64_url_encode(sff.sharedFolderFolderKey),
+                    'key_type': sff.keyType,
+                    'type': 'shared_folder_folder',
+                    'data': utils.base64_url_encode(sff.data),
+                }
+                if sff.parentUid:
+                    o['parent_uid'] = utils.base64_url_encode(sff.parentUid)
+                return o
+            if 'shared_folder_folders' not in sync_down_json:
+                sync_down_json['shared_folder_folders'] = []
+            sync_down_json['shared_folder_folders'].extend(
+                (convert_shared_folder_folder(x) for x in response.sharedFolderFolders))
+
+        if len(response.sharedFolderFolderRecords) > 0:
+            def convert_shared_folder_folder_record(sffr):
+                o = {
+                    'shared_folder_uid': utils.base64_url_encode(sffr.sharedFolderUid),
+                    'record_uid': utils.base64_url_encode(sffr.recordUid),
+                }
+                if sffr.folderUid:
+                    o['folder_uid'] = utils.base64_url_encode(sffr.folderUid)
+                return o
+            if 'shared_folder_folder_records' not in sync_down_json:
+                sync_down_json['shared_folder_folder_records'] = []
+            sync_down_json['shared_folder_folder_records'].extend(
+                (convert_shared_folder_folder_record(x) for x in response.sharedFolderFolderRecords))
+
+        if len(response.sharingChanges) > 0:
+            if 'sharing_changes' not in sync_down_json:
+                sync_down_json['sharing_changes'] = []
+            sync_down_json['sharing_changes'].extend(({
+                'record_uid': utils.base64_url_encode(x.recordUid),
+                'shared': x.shared,
+            } for x in response.sharingChanges))
+
+        if len(response.shareInvitations) > 0:
+            if 'pending_shares_from' not in sync_down_json:
+                sync_down_json['pending_shares_from'] = []
+            sync_down_json['pending_shares_from'].extend((x.username for x in response.shareInvitations))
+
+        if len(response.breachWatchRecords) > 0:
+            if 'breach_watch_records' not in sync_down_json:
+                sync_down_json['breach_watch_records'] = []
+            sync_down_json['breach_watch_records'].extend(({
+                'record_uid': utils.base64_url_encode(x.recordUid),
+                'data': utils.base64_url_encode(x.data),
+                'type': 'RECORD' if x.type == breachwatch_pb2.RECORD else 'ALTERNATE_PASSWORD',
+                'revision': x.revision,
+                'scanned_by': x.scannedBy
+            } for x in response.breachWatchRecords))
+
+    if len(shared_folders) > 0:
+        if 'shared_folders' not in sync_down_json:
+            sync_down_json['shared_folders'] = []
+        sync_down_json['shared_folders'].extend(shared_folders.values())
+
+    sync_down_json['revision'] = revision
+    params.sync_down_token = token
+
+    return sync_down_json
 
 
 def sync_down(params, record_types=False):
     """Sync full or partial data down to the client"""
 
     params.sync_data = False
-
-    if params.revision == 0:
-        logging.info('Syncing...')
-
-    includes = FOLDER_SCOPE + ['user_auth']
-    skip_records = params.config and 'skip_records' in params.config and params.config['skip_records'] is True
-    if not skip_records:
-        includes += RECORD_SCOPE
-
-    rq = {
-        'command': 'sync_down',
-        'revision': params.revision or 0,
-        'include': includes + EXPLICIT
-    }
-    response_json = communicate(params, rq)
-
-    check_convert_to_folders = False
+    response_json = _sync_down_rest(params)
 
     def delete_record_key(rec_uid):
         if rec_uid in params.record_cache:
@@ -284,7 +671,6 @@ def sync_down(params, record_types=False):
     params.available_team_cache = None
     if 'full_sync' in response_json:
         if response_json['full_sync']:
-            check_convert_to_folders = True
             params.record_cache.clear()
             params.meta_data_cache.clear()
             params.shared_folder_cache.clear()
@@ -517,6 +903,8 @@ def sync_down(params, record_types=False):
                     existing_sf['is_account_folder'] = shared_folder['is_account_folder']
                 if 'name' in shared_folder:
                     existing_sf['name'] = shared_folder['name']
+                if 'data' in shared_folder:
+                    existing_sf['data'] = shared_folder['data']
             else:
                 params.shared_folder_cache[shared_folder_uid] = shared_folder
 
@@ -528,15 +916,16 @@ def sync_down(params, record_types=False):
     # process team keys
     for team_uid in params.team_cache:
         team = params.team_cache[team_uid]
-        for sf_key in team['shared_folder_keys']:
-            if 'shared_folder_key_unencrypted' not in sf_key:
-                try:
-                    if sf_key['key_type'] == 2:
-                        sf_key['shared_folder_key_unencrypted'] = decrypt_rsa(sf_key['shared_folder_key'], team['team_private_key_unencrypted'])
-                    else:
-                        sf_key['shared_folder_key_unencrypted'] = decrypt_data(sf_key['shared_folder_key'], team['team_key_unencrypted'])
-                except Exception as e:
-                    logging.debug('Decryption error: %s', e)
+        if 'shared_folder_keys' in team:
+            for sf_key in team['shared_folder_keys']:
+                if 'shared_folder_key_unencrypted' not in sf_key:
+                    try:
+                        if sf_key['key_type'] == 2:
+                            sf_key['shared_folder_key_unencrypted'] = decrypt_rsa(sf_key['shared_folder_key'], team['team_private_key_unencrypted'])
+                        else:
+                            sf_key['shared_folder_key_unencrypted'] = decrypt_data(sf_key['shared_folder_key'], team['team_key_unencrypted'])
+                    except Exception as e:
+                        logging.debug('Decryption error: %s', e)
 
     # process shared folder keys
     sf_to_delete = []
@@ -570,10 +959,22 @@ def sync_down(params, record_types=False):
                             shared_folder['teams'] = [x for x in shared_folder['teams'] if x['team_uid'] not in teams_to_remove]
 
             if 'shared_folder_key_unencrypted' in shared_folder:
+                sf_key = shared_folder['shared_folder_key_unencrypted']
                 try:
-                    shared_folder['name_unencrypted'] = decrypt_data(shared_folder['name'], shared_folder['shared_folder_key_unencrypted']).decode('utf-8')
+                    name = shared_folder.get('name')
+                    if name:
+                        shared_folder['name_unencrypted'] = \
+                            crypto.decrypt_aes_v1(utils.base64_url_decode(name), sf_key).decode('utf-8')
+                    else:
+                        data = shared_folder.get('data')
+                        if data:
+                            shared_folder['data_unencrypted'] = \
+                                crypto.decrypt_aes_v1(utils.base64_url_decode(data), sf_key)
+                            data_json = json.loads(shared_folder['data_unencrypted'].decode('utf-8'))
+                            shared_folder['name_unencrypted'] = data_json['name']
                 except Exception as e:
                     logging.debug('Shared folder %s name decryption error: %s', shared_folder_uid, e)
+                if 'name_unencrypted' not in shared_folder:
                     shared_folder['name_unencrypted'] = shared_folder_uid
                 if 'records' in shared_folder:
                     shared_folder_key = shared_folder['shared_folder_key_unencrypted']
@@ -657,7 +1058,6 @@ def sync_down(params, record_types=False):
 
     # decrypt user folders
     if 'user_folders' in response_json:
-        check_convert_to_folders = False
         for uf in response_json['user_folders']:
             encrypted_key = uf['user_folder_key']
             if uf['key_type'] == 2:
@@ -668,7 +1068,6 @@ def sync_down(params, record_types=False):
 
     # decrypt shared folder folders
     if 'shared_folder_folders' in response_json:
-        check_convert_to_folders = False
         for sff in response_json['shared_folder_folders']:
             encrypted_key = sff['shared_folder_folder_key']
             sf_uid = sff['shared_folder_uid']
@@ -678,7 +1077,6 @@ def sync_down(params, record_types=False):
                 params.subfolder_cache[sff['folder_uid']] = sff
 
     if 'user_folder_shared_folders' in response_json:
-        check_convert_to_folders = False
         for ufsf in response_json['user_folder_shared_folders']:
             ufsf['type'] = 'shared_folder'
             sf_uid = ufsf['shared_folder_uid']
@@ -733,16 +1131,6 @@ def sync_down(params, record_types=False):
     if 'pending_shares_from' in response_json:
         params.pending_share_requests.update(response_json['pending_shares_from'])
 
-    try:
-        if check_convert_to_folders:
-            rq = {
-                'command': 'check_flag',
-                'flag': 'folders'
-            }
-            rs = communicate(params, rq)
-    except:
-        pass
-
     if params.breach_watch and 'breach_watch_records' in response_json:
         if not params.breach_watch_records:
             params.breach_watch_records = {}
@@ -770,20 +1158,20 @@ def sync_down(params, record_types=False):
         # Record V3 types cache population
         v3_enabled = params.settings.get('record_types_enabled') if params.settings and isinstance(params.settings.get('record_types_enabled'), bool) else False
         if v3_enabled:
-            rq = records.RecordTypesRequest()
+            rq = record_pb2.RecordTypesRequest()
             rq.standard = True
             rq.user = True
             rq.enterprise = True
-            record_types_rs = communicate_rest(params, rq, 'vault/get_record_types', rs_type=records.RecordTypesResponse)
+            record_types_rs = communicate_rest(params, rq, 'vault/get_record_types', rs_type=record_pb2.RecordTypesResponse)
 
             if len(record_types_rs.recordTypes) > 0:
                 params.record_type_cache = {}
                 conflict_type_id = 1000000
                 for rt in record_types_rs.recordTypes:
                     type_id = rt.recordTypeId
-                    if rt.scope == records.RT_ENTERPRISE:
+                    if rt.scope == record_pb2.RT_ENTERPRISE:
                         type_id += 1000
-                    elif rt.scope == records.RT_USER:
+                    elif rt.scope == record_pb2.RT_USER:
                         continue
                     while type_id in params.record_type_cache:
                         conflict_type_id += 1
@@ -808,9 +1196,6 @@ def sync_down(params, record_types=False):
                 record_count += 1
         if record_count:
             logging.info('Decrypted [%d] record(s)', record_count)
-        if skip_records:
-            logging.warning(bcolors.FAIL + 'Record loading is prevented in the configuration file.' + bcolors.ENDC)
-            logging.info('To load records use \"sync-down --force\" command.')
 
 
 def create_auth_verifier(password, salt, iterations):
@@ -1346,13 +1731,13 @@ def prepare_record_v3(params, record):   # type: (KeeperParams, Record) -> Optio
         record_object['revision'] = rec['revision']
     else:
         logging.debug('Generated record key')
-        unencrypted_key = generate_record_uid()
-        key = encrypt_aes_plain(unencrypted_key, params.data_key)
+        unencrypted_key = utils.generate_aes_key()
+        key = crypto.decrypt_aes_v2(unencrypted_key, params.data_key)
         key = base64.urlsafe_b64encode(key)
         record_object['record_key'] = key
         record_object['revision'] = 0
 
-    rdata = encrypt_aes_plain(bytes(data, 'utf-8'), unencrypted_key)
+    rdata = crypto.encrypt_aes_v2(bytes(data, 'utf-8'), unencrypted_key)
     record_object['data'] = base64.urlsafe_b64encode(rdata).decode('utf-8')
 
     try:
@@ -1537,7 +1922,7 @@ def get_pb2_record_update(params, rec, **kwargs):
 
     record_links_add = []
     for link in links_add:
-        rl = records.RecordLink()
+        rl = record_pb2.RecordLink()
         rl.record_uid = link.get('record_uid')
         rl.record_key = link.get('record_key')
         if rl.record_uid and rl.record_key:
@@ -1545,7 +1930,7 @@ def get_pb2_record_update(params, rec, **kwargs):
 
     record_links_remove = [x['record_uid'] or b'' for x in links_remove]
 
-    ru = records.RecordUpdate()
+    ru = record_pb2.RecordUpdate()
     uid = loginv3.CommonHelperMethods.url_safe_str_to_bytes(record_rq['record_uid'])
     data = loginv3.CommonHelperMethods.url_safe_str_to_bytes(record_rq['data'])
     ru.record_uid = uid
@@ -1567,14 +1952,14 @@ def get_pb2_record_update(params, rec, **kwargs):
 def get_record_v3_response(params, rq, endpoint, record_rq_by_uid, silent=True):
     # type: (KeeperParams, Any, str, dict[dict], bool) -> Optional[bool]
     rs = communicate_rest(params, rq, endpoint)
-    records_modify_rs = records.RecordsModifyResponse()
+    records_modify_rs = record_pb2.RecordsModifyResponse()
     records_modify_rs.ParseFromString(rs)
 
     for r in records_modify_rs.records:
         ruid = loginv3.CommonHelperMethods.bytes_to_url_safe_str(r.record_uid)
         record_rq = record_rq_by_uid[ruid]
-        success = (r.status == records.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
-        status = records.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
+        success = (r.status == record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
+        status = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
 
         if not success:
             logging.error(bcolors.FAIL + 'Error: Record update failed with status - %s' + bcolors.ENDC, status)
@@ -1613,7 +1998,7 @@ def update_record_v3(params, rec, **kwargs):   # type: (KeeperParams, Record, ..
     if not record_rq:
         return
     ru = record_rq['pb2_record_update']
-    rq = records.RecordsUpdateRequest()
+    rq = record_pb2.RecordsUpdateRequest()
     rq.records.append(ru)
     record_rq_by_uid = {rec.record_uid: record_rq}
     return get_record_v3_response(params, rq, 'vault/records_update', record_rq_by_uid, silent=kwargs.get('silent'))
@@ -1624,7 +2009,7 @@ def update_records_v3(params, rec_list, **kwargs):   # type: (KeeperParams, List
         Takes a Record() object, converts to record JSON
         and pushes to the Keeper cloud API
     """
-    rq = records.RecordsUpdateRequest()
+    rq = record_pb2.RecordsUpdateRequest()
     record_rq_by_uid = {}
     for rec in rec_list:
         record_rq = get_pb2_record_update(params, rec, **kwargs)
@@ -1667,7 +2052,7 @@ def add_record_audit_data(params, record_uids):   # type: (KeeperParams, Iterabl
         return
 
     uids = set((x for x in record_uids if x in params.record_cache))
-    audit_data = []   # type: List[records.RecordAddAuditData]
+    audit_data = []   # type: List[record_pb2.RecordAddAuditData]
     for record_uid in uids:
         record = get_record(params, record_uid)
         if record:
@@ -1675,7 +2060,7 @@ def add_record_audit_data(params, record_uids):   # type: (KeeperParams, Iterabl
                 title = record.title
                 if len(title) > 900:
                     title = title[:900]
-                audit = records.RecordAddAuditData()
+                audit = record_pb2.RecordAddAuditData()
                 audit.record_uid = utils.base64_url_decode(record_uid)
                 audit.revision = record.revision
                 data = {
@@ -1688,7 +2073,7 @@ def add_record_audit_data(params, record_uids):   # type: (KeeperParams, Iterabl
                 audit_data.append(audit)
 
     if audit_data:
-        rq = records.AddAuditDataRequest()
+        rq = record_pb2.AddAuditDataRequest()
         rq.records.extend(audit_data)
         try:
             communicate_rest(params, rq, 'vault/record_add_audit_data')
@@ -1711,7 +2096,7 @@ def add_record_v3(params, record, **kwargs):   # type: (KeeperParams, dict, ...)
     links = links.get('record_links') or []
 
     for link in links:
-        rl = records.RecordLink()
+        rl = record_pb2.RecordLink()
         rl.record_uid = link.get('record_uid')
         rl.record_key = link.get('record_key')
         if rl.record_uid and rl.record_key:
@@ -1750,7 +2135,7 @@ def add_record_v3(params, record, **kwargs):   # type: (KeeperParams, dict, ...)
             'record_type': rt_name,
         }
         if url: adata['url'] = url  # url will only be supplied if there is one on the record
-        audit = records.RecordAudit()
+        audit = record_pb2.RecordAudit()
         audit.version = 0
         audit.data = crypto.encrypt_ec(json.dumps(adata).encode('utf-8'), params.enterprise_ec_key)
 
@@ -1767,14 +2152,14 @@ def add_record_v3(params, record, **kwargs):   # type: (KeeperParams, dict, ...)
     folder_key = rq.get('folder_key')
     if folder_type:
         folder_type_enum = {
-            BaseFolderNode.RootFolderType: records.RecordFolderType.DESCRIPTOR.values_by_name['user_folder'].number,
-            BaseFolderNode.UserFolderType: records.RecordFolderType.DESCRIPTOR.values_by_name['user_folder'].number,
-            BaseFolderNode.SharedFolderType: records.RecordFolderType.DESCRIPTOR.values_by_name['shared_folder'].number,
-            BaseFolderNode.SharedFolderFolderType: records.RecordFolderType.DESCRIPTOR.values_by_name['shared_folder_folder'].number
+            BaseFolderNode.RootFolderType: record_pb2.RecordFolderType.DESCRIPTOR.values_by_name['user_folder'].number,
+            BaseFolderNode.UserFolderType: record_pb2.RecordFolderType.DESCRIPTOR.values_by_name['user_folder'].number,
+            BaseFolderNode.SharedFolderType: record_pb2.RecordFolderType.DESCRIPTOR.values_by_name['shared_folder'].number,
+            BaseFolderNode.SharedFolderFolderType: record_pb2.RecordFolderType.DESCRIPTOR.values_by_name['shared_folder_folder'].number
         }
         folder_type = folder_type_enum.get(folder_type)
 
-    ra = records.RecordAdd()
+    ra = record_pb2.RecordAdd()
     ra.record_uid = uid
     ra.record_key = key
     ra.client_modified_time = record_rq['client_modified_time']
@@ -1792,17 +2177,17 @@ def add_record_v3(params, record, **kwargs):   # type: (KeeperParams, dict, ...)
         ra.audit.version = audit.version
         ra.audit.data = audit.data
 
-    rq = records.RecordsAddRequest()
+    rq = record_pb2.RecordsAddRequest()
     rq.records.append(ra)
     #NB! 'error code (Invalid data) has occurred.' won't return proper status - throws CommunicationError
     rs = communicate_rest(params, rq, 'vault/records_add')
-    records_modify_rs = records.RecordsModifyResponse()
+    records_modify_rs = record_pb2.RecordsModifyResponse()
     records_modify_rs.ParseFromString(rs)
 
     for r in records_modify_rs.records:
         ruid = loginv3.CommonHelperMethods.bytes_to_url_safe_str(r.record_uid)
-        success = (r.status == records.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
-        status = records.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
+        success = (r.status == record_pb2.RecordModifyResult.DESCRIPTOR.values_by_name['RS_SUCCESS'].number)
+        status = record_pb2.RecordModifyResult.DESCRIPTOR.values_by_number[r.status].name
 
         if not success:
             logging.error(bcolors.FAIL + 'Error: Record add failed with status - %s' + bcolors.ENDC, status)
@@ -2017,12 +2402,12 @@ def get_record_shares(params, record_uids, is_share_admin=False):
         while len(uids) > 0:
             chunk = uids[:999]
             uids = uids[999:]
-            rq = records.GetRecordDataWithAccessInfoRequest()
+            rq = record_pb2.GetRecordDataWithAccessInfoRequest()
             rq.clientTime = utils.current_milli_time()
             rq.recordUid.extend([utils.base64_url_decode(x) for x in chunk])
-            rq.recordDetailsInclude = records.SHARE_ONLY
+            rq.recordDetailsInclude = record_pb2.SHARE_ONLY
             rs = communicate_rest(params, rq, 'vault/get_records_details',
-                                  rs_type=records.GetRecordDataWithAccessInfoResponse)
+                                  rs_type=record_pb2.GetRecordDataWithAccessInfoResponse)
             for info in rs.recordDataWithAccessInfo:
                 record_uid = utils.base64_url_encode(info.recordUid)
                 rec = params.record_cache[record_uid] if record_uid in params.record_cache else {'record_uid': record_uid}  # type: dict
@@ -2161,9 +2546,9 @@ def load_records_in_shared_folder(params, shared_folder_uid, record_uids=None):
     record_set.difference_update(params.record_cache.keys())
 
     while len(record_set) > 0:
-        rq = records.GetRecordDataWithAccessInfoRequest()
+        rq = record_pb2.GetRecordDataWithAccessInfoRequest()
         rq.clientTime = utils.current_milli_time()
-        rq.recordDetailsInclude = records.DATA_PLUS_SHARE
+        rq.recordDetailsInclude = record_pb2.DATA_PLUS_SHARE
         for uid in record_set:
             try:
                 rq.recordUid.append(utils.base64_url_decode(uid))
@@ -2171,7 +2556,7 @@ def load_records_in_shared_folder(params, shared_folder_uid, record_uids=None):
                 logging.debug('Incorrect record UID \"%s\": %s', uid, e)
         record_set.clear()
 
-        rs = communicate_rest(params, rq, 'vault/get_records_details', rs_type=records.GetRecordDataWithAccessInfoResponse)
+        rs = communicate_rest(params, rq, 'vault/get_records_details', rs_type=record_pb2.GetRecordDataWithAccessInfoResponse)
         for record_info in rs.recordDataWithAccessInfo:
             record_uid = utils.base64_url_encode(record_info.recordUid)
             record_data = record_info.recordData

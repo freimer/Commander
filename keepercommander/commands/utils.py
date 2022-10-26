@@ -1970,7 +1970,7 @@ class ResetPasswordCommand(Command):
             sync_rq = {
                 'command': 'sync_down',
                 'revision': 0,
-                'include': ['user_auth'] + api.EXPLICIT
+                'include': ['user_auth', 'explicit']
             }
             sync_rs = api.communicate(params, sync_rq)
             if 'user_auth' in sync_rs:
