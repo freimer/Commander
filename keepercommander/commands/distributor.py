@@ -219,11 +219,11 @@ class DistributorMspInfoCommand(EnterpriseCommand, DistributorMixin):
                 if allowed > 2000000000:
                     allowed = 'Unlimited'
                 used = mc.get('number_of_users')
-                add_ons = [x for x in mc.get('add_ons') if x['enabled'] or x['included_in_product']]
+                add_ons = list(mc.get('add_ons'))
                 if verbose:
                     ao = [addon_lookup.get(x['name'], x['name']) for x in add_ons]
                     ao.sort()
-                    addons = ', '.join(ao)
+                    addons = '\n'.join(ao)
                 else:
                     addons = len(add_ons)
                 product = mc.get('product_id')
